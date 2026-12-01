@@ -324,7 +324,7 @@ android {
             matchingFallbacks += "release"
         }
         debug {
-            applicationIdSuffix = ".debug"
+                    debug {             manifestPlaceholders["appLabel"] = "Metrolist"         }
             manifestPlaceholders["appLabel"] = "Metrolist KMP Debug"
         }
     }
