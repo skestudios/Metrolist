@@ -121,6 +121,23 @@ object PersonalFeedRanker {
         return picked
     }
 
+    /** How much of your listening each artist owns (higher = you hear them more). */
+    fun artistScores(
+        signals: List<PersonalSignalRow>,
+        artistPairs: List<SongArtistPair>,
+        nowMs: Long,
+    ): Map<String, Double> {
+        val artistsBySong = artistPairs.groupBy({ it.songId }, { it.artistId })
+        val totals = HashMap<String, Double>()
+        for (row in signals) {
+            val score = baseScore(row, nowMs).coerceAtLeast(0.0)
+            for (artistId in artistsBySong[row.songId].orEmpty()) {
+                totals[artistId] = (totals[artistId] ?: 0.0) + score
+            }
+        }
+        return totals
+    }
+
     internal fun baseScore(
         row: PersonalSignalRow,
         nowMs: Long,

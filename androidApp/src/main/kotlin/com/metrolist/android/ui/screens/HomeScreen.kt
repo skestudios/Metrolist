@@ -8,6 +8,13 @@
 package com.metrolist.android.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import com.metrolist.shared.viewmodels.AuditFavorites
+import com.metrolist.shared.viewmodels.AuditStatus
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -151,6 +158,8 @@ fun HomeScreen(
     val isPlaying = playerConnection?.isPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val database: MusicDatabase = koinInject()
     val scope = rememberCoroutineScope()
+    var showAuditDialog by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.shared.autoAuditIfEnabled() }
     val networkState by PlaybackNetworkStateStore.state.collectAsStateWithLifecycle()
     val cachedSongIds by remember(database) {
         database
@@ -357,6 +366,77 @@ fun HomeScreen(
         )
     }
 
+    if (showAuditDialog) {
+        val auditStatus by viewModel.shared.auditStatus.collectAsStateWithLifecycle()
+        val auditFavorites by viewModel.shared.auditFavorites.collectAsStateWithLifecycle()
+        var auditInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAuditDialog = false },
+            title = { Text("Taste audit") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Reads what you played, liked, downloaded and cached, plus your favorites below, " +
+                            "then refills Speed dial, Trending, Community playlists and similar-artist rows.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    when (val status = auditStatus) {
+                        is AuditStatus.Running -> Text("Auditing... this can take up to a minute.")
+                        is AuditStatus.Done -> Text(status.summary)
+                        is AuditStatus.Failed -> Text(status.message, color = MaterialTheme.colorScheme.error)
+                        else -> {}
+                    }
+                    Text("Your favorites", style = MaterialTheme.typography.titleSmall)
+                    if (auditFavorites.isEmpty()) {
+                        Text("None yet. Add artists or songs you like to hear.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    auditFavorites.forEach { favorite ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (if (favorite.kind == AuditFavorites.ARTIST) "Artist: " else "Song: ") + favorite.name,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { viewModel.shared.removeAuditFavorite(favorite) }) { Text("Remove") }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = auditInput,
+                        onValueChange = { auditInput = it },
+                        label = { Text("Artist or song name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = auditInput.isNotBlank(),
+                            onClick = {
+                                viewModel.shared.addAuditFavorite(AuditFavorites.ARTIST, auditInput)
+                                auditInput = ""
+                            },
+                        ) { Text("Add artist") }
+                        TextButton(
+                            enabled = auditInput.isNotBlank(),
+                            onClick = {
+                                viewModel.shared.addAuditFavorite(AuditFavorites.SONG, auditInput)
+                                auditInput = ""
+                            },
+                        ) { Text("Add song") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = auditStatus !is AuditStatus.Running,
+                    onClick = { viewModel.shared.runAudit() },
+                ) { Text("Run audit") }
+            },
+            dismissButton = { TextButton(onClick = { showAuditDialog = false }) { Text("Close") } },
+        )
+    }
+
     Box(
         modifier = Modifier.fillMaxSize().nestedScroll(fabNestedScrollConnection),
     ) {
@@ -404,6 +484,17 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    SmallFloatingActionButton(
+                        onClick = { showAuditDialog = true },
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ) {
+                        Icon(
+                            imageVector = MetrolistIcons.Outlined.AutoAwesome,
+                            contentDescription = "Taste audit",
+                        )
+                    }
                     SmallFloatingActionButton(
                         onClick = onNavigateToRecognition,
                         shape = RoundedCornerShape(8.dp),

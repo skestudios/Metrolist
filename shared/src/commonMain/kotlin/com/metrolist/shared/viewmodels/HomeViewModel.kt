@@ -244,6 +244,15 @@ class HomeViewModel(
         MutableStateFlow(
             HomeUiState(isLoading = true, isRestoringCache = true, speedDialSurprisePinned = Settings.shared.speedDialSurprisePinned),
         )
+    private val auditResult = MutableStateFlow<AuditResult?>(null)
+
+    /** Progress of the "taste audit" (the button next to the home screen's floating actions). */
+    val auditStatus = MutableStateFlow<AuditStatus>(AuditStatus.Idle)
+
+    /** Artists and songs the user asked to hear more of. */
+    val auditFavorites = MutableStateFlow(AuditFavorites.load())
+    private var auditJob: Job? = null
+
     val uiState: StateFlow<HomeUiState> =
         combine(
             _uiState,
@@ -254,16 +263,78 @@ class HomeViewModel(
                     albums.mapTo(mutableSetOf()) { it.album.id }
                 }.distinctUntilChanged(),
             snapshotFlow { Settings.shared.hiddenHomeItemsJson }.map { HomeContentFilter(HiddenHomeItems.all()) },
-        ) { state, savedAlbumIds, homeFilter ->
-            state
-                .copy(
+            auditResult,
+        ) { state, savedAlbumIds, homeFilter, audit ->
+            val base =
+                state.copy(
                     sections = state.sections.withLibraryMusicAlbumsOnly(savedAlbumIds),
                     chipFeeds =
                         state.chipFeeds.map {
                             it.copy(sections = homeFilter.filterSections(it.sections.withLibraryMusicAlbumsOnly(savedAlbumIds)))
                         },
-                ).withoutHiddenHomeItems(homeFilter)
+                )
+            (if (audit != null) applyAudit(base, audit) else base).withoutHiddenHomeItems(homeFilter)
         }.stateIn(scope, SharingStarted.Eagerly, _uiState.value)
+
+    private fun applyAudit(
+        state: HomeUiState,
+        audit: AuditResult,
+    ): HomeUiState =
+        state.copy(
+            speedDialItems = audit.speedDial.ifEmpty { state.speedDialItems },
+            trending = audit.trending.ifEmpty { state.trending },
+            communityPlaylist = audit.playlists.ifEmpty { state.communityPlaylist },
+            similarRecommendations =
+                audit.similar
+                    .map { SimilarRecommendation(artist = it.artist, items = it.items) }
+                    .ifEmpty { state.similarRecommendations },
+        )
+
+    /** Reads your history, likes, downloads and favorites, then refills the home page around them. */
+    fun runAudit() {
+        if (auditJob?.isActive == true) return
+        auditJob =
+            scope.launch {
+                auditStatus.value = AuditStatus.Running
+                try {
+                    val result = runTasteAudit(database, auditFavorites.value, loadPersonalizedPicks().filterIsInstance<SongItem>())
+                    if (result == null) {
+                        auditStatus.value =
+                            AuditStatus.Failed("Nothing to work with yet. Play a few songs or add favorite artists, then try again.")
+                    } else {
+                        auditResult.value = result
+                        Settings.shared.auditEnabled = true
+                        auditStatus.value = AuditStatus.Done(result.summary)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    auditStatus.value = AuditStatus.Failed("Audit failed: ${e.message ?: "check your connection"}")
+                }
+            }
+    }
+
+    /** After an app restart the audit runs again by itself, if you used it before. */
+    fun autoAuditIfEnabled() {
+        if (Settings.shared.auditEnabled && auditResult.value == null) runAudit()
+    }
+
+    fun addAuditFavorite(
+        kind: String,
+        name: String,
+    ) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val updated = (auditFavorites.value + AuditFavorite(kind, clean)).distinctBy { it.kind to it.name.lowercase() }
+        auditFavorites.value = updated
+        AuditFavorites.save(updated)
+    }
+
+    fun removeAuditFavorite(favorite: AuditFavorite) {
+        val updated = auditFavorites.value - favorite
+        auditFavorites.value = updated
+        AuditFavorites.save(updated)
+    }
 
     @Volatile private var cachedAllContent: HomeUiState? = null
 

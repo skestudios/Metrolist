@@ -983,6 +983,8 @@ class Settings(
 
     var hiddenLibraryPlaylistsJson by preference("[]")
     var hiddenHomeItemsJson by preference(HiddenHomeItemsJsonKey, "[]")
+    var auditFavoritesJson by preference("auditFavoritesJson", "[]")
+    var auditEnabled by preference("auditEnabled", false)
 
     var homeSectionVisibility by preference("")
     var lastHomePageJson by blobPreference("lastHomePageJson")

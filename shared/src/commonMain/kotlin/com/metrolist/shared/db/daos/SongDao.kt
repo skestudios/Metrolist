@@ -764,6 +764,9 @@ interface SongDao {
 
     @Query("SELECT songId, artistId FROM song_artist_map")
     suspend fun songArtistPairs(): List<SongArtistPair>
+
+    @Query("SELECT id AS artistId, name AS name, thumbnailUrl AS thumbnailUrl FROM artist")
+    suspend fun artistProfiles(): List<ArtistProfileRow>
 }
 
 data class WidgetSong(
@@ -785,4 +788,10 @@ data class PersonalSignalRow(
 data class SongArtistPair(
     val songId: String,
     val artistId: String,
+)
+
+data class ArtistProfileRow(
+    val artistId: String,
+    val name: String,
+    val thumbnailUrl: String?,
 )
