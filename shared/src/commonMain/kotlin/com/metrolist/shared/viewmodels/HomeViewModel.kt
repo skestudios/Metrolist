@@ -9,6 +9,7 @@ import com.metrolist.shared.db.entities.SpeedDialItem
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.entities.withoutHistoryArtistPlaceholder
 import com.metrolist.shared.db.historyChanges
+import com.metrolist.shared.db.PersonalFeedRanker
 import com.metrolist.shared.db.refreshSpeedDialArtwork
 import com.metrolist.shared.deviceconnect.DeviceCrypto
 import com.metrolist.shared.model.AlbumItem
@@ -769,6 +770,7 @@ class HomeViewModel(
                                 }
                             }
                         val quickPicksDeferred = async { if (isFiltered) emptyList() else database.dao().quickPicks().first() }
+                        val personalPicksDeferred = async { if (isFiltered) emptyList() else loadPersonalizedPicks() }
                         val forgottenFavoritesDeferred =
                             async { if (isFiltered) emptyList() else database.dao().forgottenFavorites().first() }
                         val userPlaylistsDeferred = async { fetchUserPlaylists() }
@@ -876,6 +878,7 @@ class HomeViewModel(
                                     }
                             ).distinctBy { it.id }
                         val localQuickPicks = quickPicksDeferred.await().map { it.toSongItem() }
+                        val personalPicks = personalPicksDeferred.await()
                         val localForgottenFavorites = forgottenFavoritesDeferred.await().map { it.toSongItem() }
                         val localKeepListening = keepListeningDeferred.await().map { it.toSongItem() }
                         if (!isCurrentHomeLibraryRevision(userPlaylistsSnapshot.revision, librarySnapshotRevision)) {
@@ -915,7 +918,8 @@ class HomeViewModel(
 
                         val quickPicks =
                             if (Settings.shared.useLocalHomeRecommendations && !isFiltered) {
-                                classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
+                                classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds, personalPicks)
+                                    .ifEmpty { apiQuickPicks }
                             } else {
                                 personalizedSection(apiQuickPicks, localQuickPicks, isFiltered)
                             }.filterNot { canonicalHomeItemId(it) in heardInShortsIds }
@@ -1381,6 +1385,28 @@ class HomeViewModel(
     private fun HomeUiState.canRebuildQuickPicks(): Boolean =
         !isLoading && !isRefreshing && !isRevalidating && !isContentLoading && !isAllContentPending && !isLoadingMore
 
+    /**
+     * Ranks songs on this device by listening history, likes, downloads and cached audio.
+     * Never throws: if anything goes wrong the feed simply falls back to the old behaviour.
+     */
+    private suspend fun loadPersonalizedPicks(): List<SongItem> =
+        try {
+            val dao = database.dao()
+            val now = getCurrentTimeMillis()
+            val signals = dao.personalSignals(now - PersonalFeedRanker.RECENT_WINDOW_MS)
+            if (signals.isEmpty()) {
+                emptyList()
+            } else {
+                val rankedIds = PersonalFeedRanker.rank(signals, dao.songArtistPairs(), now)
+                val songsById = dao.getSongsByIds(rankedIds).associateBy { it.id }
+                rankedIds.mapNotNull { songsById[it]?.toSongItem() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
     private suspend fun rebuildQuickPicks(): Boolean =
         quickPicksRebuildMutex.withLock {
             val generation = contentLoadGeneration
@@ -1407,9 +1433,11 @@ class HomeViewModel(
                     .forgottenFavorites()
                     .first()
                     .map { it.toSongItem() }
+            val personalPicks = if (isFiltered) emptyList() else loadPersonalizedPicks()
             val quickPicks =
                 if (Settings.shared.useLocalHomeRecommendations && !isFiltered) {
-                    classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
+                    classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds, personalPicks)
+                        .ifEmpty { apiQuickPicks }
                 } else {
                     personalizedSection(apiQuickPicks, localQuickPicks, isFiltered)
                 }.filterNot { canonicalHomeItemId(it) in heardInShortsIds }
@@ -1441,7 +1469,7 @@ class HomeViewModel(
                 updated.selectedChip?.let { chip ->
                     chipContentCache = boundedHomeChipCache(chipContentCache, chipCacheKey(chip), updated)
                 }
-                rebuildCachedAllQuickPicks(localQuickPicks, localForgottenFavorites)
+                rebuildCachedAllQuickPicks(localQuickPicks, localForgottenFavorites, loadPersonalizedPicks())
             } else {
                 cacheAllContentState(updated)
             }
@@ -1454,6 +1482,7 @@ class HomeViewModel(
     private fun rebuildCachedAllQuickPicks(
         localQuickPicks: List<SongItem>,
         localForgottenFavorites: List<SongItem>,
+        personalPicks: List<SongItem> = emptyList(),
     ) {
         val cached = cachedAllContent ?: return
         val dataSections = cached.data.orEmpty()
@@ -1463,7 +1492,8 @@ class HomeViewModel(
                 .ifEmpty { cached.quickPicks.filterNot { canonicalHomeItemId(it) in heardInShortsIds } }
         val quickPicks =
             if (Settings.shared.useLocalHomeRecommendations) {
-                classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
+                classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds, personalPicks)
+                    .ifEmpty { apiQuickPicks }
             } else {
                 personalizedSection(apiQuickPicks, localQuickPicks, isFiltered = false)
             }.filterNot { canonicalHomeItemId(it) in heardInShortsIds }
@@ -2657,6 +2687,7 @@ internal fun classicQuickPicks(
     localQuickPicks: List<SongItem>,
     localForgottenFavorites: List<SongItem>,
     excludedIds: Set<String> = emptySet(),
+    personalizedPicks: List<SongItem> = emptyList(),
 ): List<SongItem> {
     val blocked = BlockedContent.snapshot()
 
@@ -2664,6 +2695,17 @@ internal fun classicQuickPicks(
         BlockedContent
             .filterSongs(songs, blocked)
             .filterNot { it.isPodcast || it.isNonMusicalVideo || canonicalHomeItemId(it) in excludedIds }
+
+    val ranked = music(personalizedPicks)
+    if (ranked.isNotEmpty()) {
+        // Personalised order is kept as is. A few "related to what you play" songs are mixed in
+        // after the top picks so the list still brings in songs you have not heard yet.
+        val top = ranked.take(14)
+        val discovery = music(localQuickPicks).filterNot { candidate -> top.any { it.id == candidate.id } }
+        return (top + discovery.take(4) + ranked.drop(14))
+            .distinctBy { it.id }
+            .take(20)
+    }
 
     return (music(localQuickPicks) + music(localForgottenFavorites).take(8))
         .distinctBy { it.id }

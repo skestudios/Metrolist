@@ -738,9 +738,51 @@ interface SongDao {
 
     @Delete
     suspend fun delete(albumArtistMap: AlbumArtistMap)
+
+    /**
+     * One row per song that carries a personalisation signal: you played it, liked it,
+     * downloaded it, or it was cached while streaming. Used by PersonalFeedRanker.
+     */
+    @Query(
+        """
+        SELECT song.id AS songId,
+               COALESCE(SUM(CASE WHEN event.timestamp > :recentFrom AND event.playTimeKnown = 1 THEN event.playTime ELSE 0 END), 0) AS recentPlayTimeMs,
+               COUNT(CASE WHEN event.timestamp > :recentFrom THEN 1 END) AS recentPlays,
+               COUNT(event.id) AS totalPlays,
+               COALESCE(MAX(event.timestamp), 0) AS lastPlayedAt,
+               song.liked AS liked,
+               song.isDownloaded AS isDownloaded,
+               song.isCached AS isCached
+        FROM song
+        LEFT JOIN event ON event.songId = song.id
+        WHERE song.isVideo = 0 AND song.isEpisode = 0 AND song.isUnavailable = 0
+        GROUP BY song.id
+        HAVING COUNT(event.id) > 0 OR song.liked = 1 OR song.isDownloaded = 1 OR song.isCached = 1
+    """,
+    )
+    suspend fun personalSignals(recentFrom: Long): List<PersonalSignalRow>
+
+    @Query("SELECT songId, artistId FROM song_artist_map")
+    suspend fun songArtistPairs(): List<SongArtistPair>
 }
 
 data class WidgetSong(
     val id: String,
     val thumbnailUrl: String?,
+)
+
+data class PersonalSignalRow(
+    val songId: String,
+    val recentPlayTimeMs: Long,
+    val recentPlays: Int,
+    val totalPlays: Int,
+    val lastPlayedAt: Long,
+    val liked: Boolean,
+    val isDownloaded: Boolean,
+    val isCached: Boolean,
+)
+
+data class SongArtistPair(
+    val songId: String,
+    val artistId: String,
 )
