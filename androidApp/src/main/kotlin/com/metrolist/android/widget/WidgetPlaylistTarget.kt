@@ -67,7 +67,7 @@ internal suspend fun MusicDatabase.widgetBuiltinSongs(builtin: BuiltinPlaylist):
         }
 
         BuiltinPlaylist.TOP -> {
-            dao.mostPlayedSongs(0L, limit = 100).first().map { it.toSongItem() }
+            dao.mostPlayedSongs(0L, limit = 500).first().map { it.toSongItem() }
         }
 
         BuiltinPlaylist.CACHED -> {

@@ -767,6 +767,18 @@ interface SongDao {
 
     @Query("SELECT id AS artistId, name AS name, thumbnailUrl AS thumbnailUrl FROM artist")
     suspend fun artistProfiles(): List<ArtistProfileRow>
+
+    @Query("SELECT * FROM song WHERE id = :songId")
+    suspend fun auditSongEntity(songId: String): SongEntity?
+
+    @Query("SELECT * FROM artist WHERE id = :artistId")
+    suspend fun auditArtistEntity(artistId: String): ArtistEntity?
+
+    @Query("SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId")
+    suspend fun auditPlaylistSongIds(playlistId: String): List<String>
+
+    @Query("SELECT COUNT(*) FROM playlist WHERE id = :playlistId")
+    suspend fun auditPlaylistCount(playlistId: String): Int
 }
 
 data class WidgetSong(

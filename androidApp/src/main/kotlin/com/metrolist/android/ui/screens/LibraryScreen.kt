@@ -367,7 +367,7 @@ fun LibraryScreen(
                 "top100" -> {
                     database
                         .dao()
-                        .mostPlayedSongs(0L, limit = 100)
+                        .mostPlayedSongs(0L, limit = 500)
                         .first()
                         .map { it.toSongItem() }
                 }

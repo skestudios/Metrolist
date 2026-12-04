@@ -249,6 +249,9 @@ class HomeViewModel(
     /** Progress of the "taste audit" (the button next to the home screen's floating actions). */
     val auditStatus = MutableStateFlow<AuditStatus>(AuditStatus.Idle)
 
+    /** The numbers from the last analysis: plays, likes, downloads, top 500 and your top artists. */
+    val auditReport = MutableStateFlow<AuditReport?>(null)
+
     /** Artists and songs the user asked to hear more of. */
     val auditFavorites = MutableStateFlow(AuditFavorites.load())
     private var auditJob: Job? = null
@@ -276,35 +279,76 @@ class HomeViewModel(
             (if (audit != null) applyAudit(base, audit) else base).withoutHiddenHomeItems(homeFilter)
         }.stateIn(scope, SharingStarted.Eagerly, _uiState.value)
 
+    /**
+     * Strict mode: every shelf that YouTube fills with generic content is filtered down to artists and songs
+     * you really listen to, and the shelves that are only generic (moods, podcasts) disappear.
+     */
     private fun applyAudit(
         state: HomeUiState,
         audit: AuditResult,
-    ): HomeUiState =
-        state.copy(
-            speedDialItems = audit.speedDial.ifEmpty { state.speedDialItems },
-            trending = audit.trending.ifEmpty { state.trending },
-            communityPlaylist = audit.playlists.ifEmpty { state.communityPlaylist },
-            similarRecommendations =
-                audit.similar
-                    .map { SimilarRecommendation(artist = it.artist, items = it.items) }
-                    .ifEmpty { state.similarRecommendations },
-        )
+    ): HomeUiState {
+        val taste = audit.profile
 
-    /** Reads your history, likes, downloads and favorites, then refills the home page around them. */
+        fun List<HomeSection>.onlyYourTaste(): List<HomeSection> =
+            mapNotNull { section ->
+                val kept = section.items.filter(taste::matches)
+                if (kept.size >= 2) section.copy(items = kept) else null
+            }
+        val ownShelves = audit.shelves.map { HomeSection(title = it.title, items = it.items) }
+        return state.copy(
+            speedDialItems = audit.speedDial.ifEmpty { state.speedDialItems },
+            quickPicks = state.quickPicks.filter(taste::matches).ifEmpty { state.quickPicks },
+            trending = audit.trending,
+            albumCharts = audit.albumCharts,
+            newReleases = audit.newReleases,
+            communityPlaylist = audit.playlists,
+            podcasts = emptyList(),
+            similarRecommendations = audit.similar.map { SimilarRecommendation(artist = it.artist, items = it.items) },
+            sections = state.sections.onlyYourTaste() + ownShelves,
+            data = state.data?.onlyYourTaste(),
+            discoverySections = state.discoverySections.onlyYourTaste(),
+            chipFeeds = state.chipFeeds.map { feed -> feed.copy(sections = feed.sections.onlyYourTaste()) },
+        )
+    }
+
+    /**
+     * Analyses your plays, likes, downloads, cache and top 500, rebuilds the home page around the artists you
+     * really listen to, and saves the full catalogue of each favorite artist as a playlist in the Library.
+     */
     fun runAudit() {
         if (auditJob?.isActive == true) return
         auditJob =
             scope.launch {
-                auditStatus.value = AuditStatus.Running
+                auditStatus.value = AuditStatus.Running("Starting the analysis...")
                 try {
-                    val result = runTasteAudit(database, auditFavorites.value, loadPersonalizedPicks().filterIsInstance<SongItem>())
+                    val result =
+                        runTasteAudit(
+                            database,
+                            auditFavorites.value,
+                            loadPersonalizedPicks().filterIsInstance<SongItem>(),
+                        ) { message -> auditStatus.value = AuditStatus.Running(message) }
                     if (result == null) {
                         auditStatus.value =
                             AuditStatus.Failed("Nothing to work with yet. Play a few songs or add favorite artists, then try again.")
                     } else {
+                        auditReport.value = result.report
                         auditResult.value = result
                         Settings.shared.auditEnabled = true
                         auditStatus.value = AuditStatus.Done(result.summary)
+
+                        // Favorite artists get their whole catalogue in the Library, once.
+                        val missing = result.favoriteArtists.filter { database.dao().auditPlaylistCount(catalogueId(it.id)) == 0 }
+                        for ((index, artist) in missing.withIndex()) {
+                            auditStatus.value = AuditStatus.Running("Saving all songs by ${artist.title} (${index + 1} of ${missing.size})...")
+                            saveArtistCatalogue(database, artist)
+                        }
+                        if (missing.isNotEmpty()) {
+                            auditStatus.value =
+                                AuditStatus.Done(
+                                    "${result.summary}. Full catalogues are in Library, then Playlists: " +
+                                        missing.joinToString(", ") { "${it.title} (all songs)" },
+                                )
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -328,6 +372,27 @@ class HomeViewModel(
         val updated = (auditFavorites.value + AuditFavorite(kind, clean)).distinctBy { it.kind to it.name.lowercase() }
         auditFavorites.value = updated
         AuditFavorites.save(updated)
+        if (kind == AuditFavorites.ARTIST) {
+            scope.launch {
+                try {
+                    val saved =
+                        addArtistCatalogueByName(database, clean) { message -> auditStatus.value = AuditStatus.Running(message) }
+                    auditStatus.value =
+                        when {
+                            saved == null -> AuditStatus.Failed("Could not find an artist called $clean.")
+                            saved.songs == 0 -> AuditStatus.Failed("No songs were found for ${saved.artistName}.")
+                            else ->
+                                AuditStatus.Done(
+                                    "Saved ${saved.songs} songs by ${saved.artistName}. Open Library, then Playlists, then ${saved.artistName} (all songs). Run the audit to refresh your home page.",
+                                )
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    auditStatus.value = AuditStatus.Failed("Could not save the catalogue: ${e.message ?: "check your connection"}")
+                }
+            }
+        }
     }
 
     fun removeAuditFavorite(favorite: AuditFavorite) {

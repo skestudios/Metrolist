@@ -369,6 +369,7 @@ fun HomeScreen(
     if (showAuditDialog) {
         val auditStatus by viewModel.shared.auditStatus.collectAsStateWithLifecycle()
         val auditFavorites by viewModel.shared.auditFavorites.collectAsStateWithLifecycle()
+        val auditReport by viewModel.shared.auditReport.collectAsStateWithLifecycle()
         var auditInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAuditDialog = false },
@@ -379,15 +380,27 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "Reads what you played, liked, downloaded and cached, plus your favorites below, " +
-                            "then refills Speed dial, Trending, Community playlists and similar-artist rows.",
+                        "Analyses everything you played, liked, downloaded and cached, plus your top 500 songs. " +
+                            "Then the home page keeps only artists and songs you really listen to. " +
+                            "Artists you add below get all their songs saved in Library, then Playlists.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     when (val status = auditStatus) {
-                        is AuditStatus.Running -> Text("Auditing... this can take up to a minute.")
+                        is AuditStatus.Running -> Text(status.message)
                         is AuditStatus.Done -> Text(status.summary)
                         is AuditStatus.Failed -> Text(status.message, color = MaterialTheme.colorScheme.error)
                         else -> {}
+                    }
+                    auditReport?.let { r ->
+                        Text("Analysis", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${r.songsAnalysed} songs and ${r.plays} plays analysed. ${r.liked} liked, ${r.downloaded} downloaded, " +
+                                "${r.cached} cached. Top list: ${r.top500} songs.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        r.topArtists.forEachIndexed { i, a ->
+                            Text("${i + 1}. ${a.name}, ${a.percent}% of your listening", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     Text("Your favorites", style = MaterialTheme.typography.titleSmall)
                     if (auditFavorites.isEmpty()) {

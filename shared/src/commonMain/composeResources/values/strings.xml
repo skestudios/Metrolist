@@ -1337,7 +1337,7 @@
     <!-- Translators: Option label for playing a radio mix starting from the selected song in the Android Auto settings. -->
     <string name="android_auto_play_radio">Selected song radio mix</string>
     <!-- Translators: Label for my top 100 in the multiple app screens. -->
-    <string name="my_top_100">My top 100</string>
+    <string name="my_top_100">My top 500</string>
     <!-- Translators: Confirmation message about uploaded playlist name in the multiple app screens. -->
     <string name="uploaded_playlist_name">Uploaded</string>
     <!-- Translators: Option or section label for prompt continue playback in the settings. -->

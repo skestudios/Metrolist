@@ -617,7 +617,7 @@ fun AutoPlaylistScreen(
                 songs =
                     database
                         .dao()
-                        .mostPlayedSongs(topPeriod.fromTimestamp(Clock.System.now().toEpochMilliseconds()), limit = 100)
+                        .mostPlayedSongs(topPeriod.fromTimestamp(Clock.System.now().toEpochMilliseconds()), limit = 500)
                         .first()
                         .map { it.toSongItem() }
             }
